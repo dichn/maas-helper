@@ -25,6 +25,8 @@ GATEWAY_SVC=maas-default-gateway-$(GATEWAY_CLASS)
 # $(call render,<file>): a yaml/platform template filled in with the gateway settings
 render=MAAS_HOSTNAME=$(MAAS_HOSTNAME) CERT_NAME=$(CERT_NAME) GATEWAY_CLASS=$(GATEWAY_CLASS) GATEWAY_SVC=$(GATEWAY_SVC) GATEWAY_SERVICE_TYPE=$(GATEWAY_SERVICE_TYPE) \
 	envsubst '$${MAAS_HOSTNAME} $${CERT_NAME} $${GATEWAY_CLASS} $${GATEWAY_SVC} $${GATEWAY_SERVICE_TYPE}' < $(BASE)/yaml/platform/$(1)
+# PostgreSQL image used by setup-postgres (read from its template)
+POSTGRES_IMAGE=$(shell awk '/image:/{print $$2; exit}' $(BASE)/yaml/maas/postgres.yaml.tmpl)
 # Loads DSC, RHOAI_VERSION, MAAS_COMPONENT, MAAS_FIELD, MAAS_READY_COND, MAAS_API_NS, MAAS_STATE
 LOAD_ENV=set -euo pipefail; ENV=$$($(BASE)/scripts/check-dsc.sh env); eval "$$ENV"
 
@@ -34,7 +36,7 @@ check:
 
 # ---------------------------------------------------------------- enable
 .PHONY: enable-maas
-enable-maas: check setup-istio setup-kuadrant setup-gateway setup-postgres setup-dsc setup-telemetry health
+enable-maas: check check-postgres-image setup-istio setup-kuadrant setup-gateway setup-postgres setup-dsc setup-telemetry health
 	@echo
 	@echo "🎉 MaaS is enabled"
 	@echo "   API:       https://$(MAAS_HOSTNAME) (gateway exposed by $(GATEWAY_EXPOSE))"
@@ -102,6 +104,17 @@ else
 	oc delete route maas-gateway -n openshift-ingress --ignore-not-found
 endif
 	@echo "✅ Gateway ready ($(GATEWAY_SERVICE_TYPE))"
+
+# Disconnected clusters: fail early if the cluster can't pull the image (no mirror / ImageTagMirrorSet)
+.PHONY: check-postgres-image
+check-postgres-image:
+	@echo "== Can the cluster pull $(POSTGRES_IMAGE)? =="
+	@oc delete pod maas-image-check -n default --ignore-not-found >/dev/null
+	oc run maas-image-check -n default --restart=Never --image=$(POSTGRES_IMAGE) --command -- true
+	@oc wait pod/maas-image-check -n default --for=jsonpath='{.status.phase}'=Succeeded --timeout=120s >/dev/null \
+		|| { echo "❌ Can't pull it. Mirror it and add an ImageTagMirrorSet; details: oc describe pod maas-image-check -n default"; exit 1; }
+	@oc delete pod maas-image-check -n default >/dev/null
+	@echo "✅ PostgreSQL image is pullable"
 
 .PHONY: setup-postgres
 setup-postgres:

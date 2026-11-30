@@ -48,13 +48,14 @@ make disable-maas                      # turn MaaS off
 | Step | Target | Why |
 | :--- | :--- | :--- |
 | 1 | `check` | Checks prerequisites and finds which DSC field holds the MaaS switch for your RHOAI version |
-| 2 | `setup-istio` | Creates the GatewayClass (which makes OpenShift 4.19+ install Istio) and waits for the Istio CRDs |
-| 3 | `setup-kuadrant` | Creates the Kuadrant CR (which deploys Authorino and Limitador) and enables Authorino TLS |
-| 4 | `setup-gateway` | Creates `maas-default-gateway` at `https://maas.<apps-domain>`; on re-runs updates its Service type (`GATEWAY_EXPOSE`) and pod sizing in place |
-| 5 | `setup-postgres` | Creates PostgreSQL and its secrets; maas-api stores API keys there |
-| 6 | `setup-dsc` | Sets `kserve` and `aigateway.modelsAsAService` (3.5+) or `kserve.modelsAsService` (3.4) to `Managed` |
-| 7 | `setup-telemetry` | Turns on token usage metrics per user, group and model |
-| 8 | `health` | Calls `/maas-api/health` |
+| 2 | `check-postgres-image` | Starts a throwaway pod with the PostgreSQL image, so a disconnected cluster without a mirror for it fails here, before anything is created |
+| 3 | `setup-istio` | Creates the GatewayClass (which makes OpenShift 4.19+ install Istio) and waits for the Istio CRDs |
+| 4 | `setup-kuadrant` | Creates the Kuadrant CR (which deploys Authorino and Limitador) and enables Authorino TLS |
+| 5 | `setup-gateway` | Creates `maas-default-gateway` at `https://maas.<apps-domain>`; on re-runs updates its Service type (`GATEWAY_EXPOSE`) and pod sizing in place |
+| 6 | `setup-postgres` | Creates PostgreSQL and its secrets; maas-api stores API keys there |
+| 7 | `setup-dsc` | Sets `kserve` and `aigateway.modelsAsAService` (3.5+) or `kserve.modelsAsService` (3.4) to `Managed` |
+| 8 | `setup-telemetry` | Turns on token usage metrics per user, group and model |
+| 9 | `health` | Calls `/maas-api/health` |
 
 `disable-maas` deletes the MaaS registrations, sets the DSC field to `Removed`, and deletes the gateway and the PostgreSQL objects maas-helper created (label `app.kubernetes.io/managed-by=maas-helper`). LLMInferenceServices are kept, and so are `kserve`/`aigateway`, which other features share. All API keys are lost: RHOAI deletes the MaaS subscriptions when MaaS is removed, which revokes their keys, so users mint new keys after a re-enable.
 `disable-maas FULL=true` also deletes Kuadrant, which leaves a cluster with only the operators installed.

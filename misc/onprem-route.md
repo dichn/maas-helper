@@ -95,7 +95,7 @@ maas-helper itself doesn't download anything, but what it deploys pulls images:
 | :--- | :--- | :--- |
 | Operators (RHOAI, Connectivity Link, Authorino, Limitador) | Operator catalogs | Install from a mirrored catalog (oc-mirror) |
 | Istio (istiod) and gateway pods | `registry.redhat.io/openshift-service-mesh/istio-pilot-rhel9` and `istio-proxyv2-rhel9` (by digest) | Not in the release payload: OpenShift installs Istio itself, but these images must be in your mirror |
-| `setup-postgres` | `registry.redhat.io/rhel9/postgresql-16:latest` | A tag, so the mirror needs an `ImageTagMirrorSet` (an `ImageDigestMirrorSet` only covers digests) |
+| `setup-postgres` | `registry.redhat.io/rhel9/postgresql-16:latest` | A tag, so the mirror needs an `ImageTagMirrorSet` (an `ImageDigestMirrorSet` only covers digests). `make check-postgres-image` (also the first step of `enable-maas`) checks the cluster can pull it. |
 | `deploy-sample-model` (optional) | `registry.redhat.io/rhaiis/vllm-cpu-rhel9@sha256:...` and the Qwen3-0.6B model from Hugging Face | Doesn't work air-gapped unless you mirror the image and serve the model from local storage |
 
 ## Gotchas
