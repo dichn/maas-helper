@@ -16,9 +16,10 @@ LLAMA_GUARD_MODEL=llama-guard-4-12b
 CLUSTER_DOMAIN=$(shell oc get ingresses.config/cluster -o jsonpath='{.spec.domain}')
 MAAS_HOSTNAME=maas.$(CLUSTER_DOMAIN)
 NEMO_HOST=$(shell oc get route $(NEMO_NAME) -n $(NEMO_NS) -o jsonpath='{.status.ingress[0].host}' 2>/dev/null)
-# $(call render,<file>): a yaml/ template filled in with the settings above
+# $(call render,<file>[,<VAR=value ...>]): a yaml/ template filled in with the settings above
+# (the optional assignments come last, so they override them)
 render=NEMO_NS=$(NEMO_NS) NEMO_NAME=$(NEMO_NAME) MODEL=$(MODEL) MAAS_HOSTNAME=$(MAAS_HOSTNAME) \
-	LLAMA_GUARD_URL=$(LLAMA_GUARD_URL) LLAMA_GUARD_MODEL=$(LLAMA_GUARD_MODEL) \
+	LLAMA_GUARD_URL=$(LLAMA_GUARD_URL) LLAMA_GUARD_MODEL=$(LLAMA_GUARD_MODEL) $(2) \
 	envsubst '$${NEMO_NS} $${NEMO_NAME} $${MODEL} $${MAAS_HOSTNAME} $${LLAMA_GUARD_URL} $${LLAMA_GUARD_MODEL}' < $(BASE)/yaml/$(1)
 
 .PHONY: check
@@ -35,7 +36,21 @@ deploy: check
 	@# The MaaS gateway serves the *.apps certificate, signed by the OpenShift ingress CA
 	oc create configmap $(NEMO_NAME)-maas-ca -n $(NEMO_NS) --dry-run=client -o yaml \
 		--from-file=ca-bundle.crt=<(oc get configmap default-ingress-cert -n openshift-config-managed -o jsonpath='{.data.ca-bundle\.crt}') | oc apply -f -
-	$(call render,config.yaml.tmpl) | oc apply -f -
+	@# Rails: self-check on a fresh deploy, and in place of any other rails. If NeMo already uses Llama Guard, keep
+	@# it with the deployed URL and model; LLAMA_GUARD_URL/LLAMA_GUARD_MODEL on the command line override them, and
+	@# the endpoint is then checked first. llama-guard-disable is the way back to self-check
+	@m=$$($(BASE)/scripts/rails-status.sh $(NEMO_NS) $(NEMO_NAME) --mode) || exit 1; \
+	read -r mode lg_model lg_url <<<"$$m"; \
+	if [ "$$mode" = llama-guard ]; then \
+		$(if $(filter command line,$(origin LLAMA_GUARD_URL)),lg_url='$(LLAMA_GUARD_URL)';) \
+		$(if $(filter command line,$(origin LLAMA_GUARD_MODEL)),lg_model='$(LLAMA_GUARD_MODEL)';) \
+		$(if $(filter command line,$(origin LLAMA_GUARD_URL) $(origin LLAMA_GUARD_MODEL)), \
+			$(BASE)/scripts/llama-guard-check.sh $(NEMO_NS) $(NEMO_NAME) "$$lg_url" "$$lg_model" || exit 1;) \
+		echo "   Keeping Llama Guard ($$lg_model at $$lg_url), which NeMo uses now; 'make llama-guard-disable' for self-check"; \
+		$(call render,config-llama-guard.yaml.tmpl,LLAMA_GUARD_URL="$$lg_url" LLAMA_GUARD_MODEL="$$lg_model") | oc apply -f -; \
+	else \
+		$(call render,config.yaml.tmpl) | oc apply -f -; \
+	fi
 	$(call render,nemoguardrails.yaml.tmpl) | oc apply -f -
 	oc wait nemoguardrails/$(NEMO_NAME) -n $(NEMO_NS) --for=jsonpath='{.status.phase}'=Ready --timeout=600s
 	@# The CR reports Ready before the pod is; wait for the server itself
@@ -53,11 +68,11 @@ llama-guard-check:
 llama-guard-enable:
 	@echo "== NeMo Guardrails $(NEMO_NS)/$(NEMO_NAME): Llama Guard $(LLAMA_GUARD_MODEL) at $(LLAMA_GUARD_URL) =="
 	@oc get deployment $(NEMO_NAME) -n $(NEMO_NS) >/dev/null 2>&1 || { echo "❌ No NeMo deployment $(NEMO_NS)/$(NEMO_NAME) (run make deploy first)"; exit 1; }
-	@$(MAKE) -s --no-print-directory llama-guard-check
+	@$(BASE)/scripts/llama-guard-check.sh $(NEMO_NS) $(NEMO_NAME) $(LLAMA_GUARD_URL) $(LLAMA_GUARD_MODEL)
 	@$(call render,config-llama-guard.yaml.tmpl) | $(BASE)/scripts/apply-config.sh $(NEMO_NS) $(NEMO_NAME)
-	@echo "✅ NeMo uses Llama Guard. 'make deploy' restores self-check; 'make llama-guard-enable' again after it"
+	@echo "✅ NeMo uses Llama Guard ('make deploy' keeps it; 'make llama-guard-disable' for self-check)"
 
-# Back to LLM self-check (the config 'make deploy' applies)
+# Back to LLM self-check (the config a fresh 'make deploy' applies)
 .PHONY: llama-guard-disable
 llama-guard-disable:
 	@$(call render,config.yaml.tmpl) | $(BASE)/scripts/apply-config.sh $(NEMO_NS) $(NEMO_NAME)
@@ -75,6 +90,8 @@ verify:
 .PHONY: status
 status:
 	@oc get nemoguardrails,route,pods -n $(NEMO_NS)
+	@echo
+	@$(BASE)/scripts/rails-status.sh $(NEMO_NS) $(NEMO_NAME)
 
 .PHONY: delete
 delete:

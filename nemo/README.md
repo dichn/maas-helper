@@ -22,7 +22,7 @@ make test      # safe question answered via MaaS; PII and harmful requests block
 make llama-guard-check    # Llama Guard serving reachable from the cluster and classifying (read-only)
 make llama-guard-enable   # rails use Llama Guard instead of LLM self-check (see below)
 make llama-guard-disable  # back to LLM self-check
-make status
+make status    # NeMo objects, and whether the rails use LLM self-check or Llama Guard
 make delete    # also revokes NeMo's MaaS API key
 ```
 
@@ -45,7 +45,7 @@ Run it logged in with a token (`oc login`); a certificate kubeconfig can't mint 
 | :--- | :--- |
 | Secret `<name>-maas-api-key` | MaaS API key (`scripts/api-key.sh`), passed to NeMo as `MAAS_API_KEY`. Minted once per `SUBSCRIPTION`; changing `SUBSCRIPTION` revokes the old key, mints a new one and restarts NeMo |
 | ConfigMap `<name>-maas-ca` | OpenShift ingress CA, so NeMo trusts the MaaS `*.apps` certificate (`caBundleConfig`) |
-| ConfigMap `<name>-config` (`yaml/config.yaml.tmpl`) | `config.yaml` (model, rails), `prompts.yml` (self-check prompts), `rails.co` |
+| ConfigMap `<name>-config` (`yaml/config.yaml.tmpl`) | `config.yaml` (model, rails), `prompts.yml` (self-check prompts), `rails.co`. If NeMo already uses Llama Guard, `deploy` re-applies `yaml/config-llama-guard.yaml.tmpl` instead, with the deployed URL and model |
 | NemoGuardrails `<name>` (`yaml/nemoguardrails.yaml.tmpl`) | TrustyAI creates the Deployment, Service and Route; changing the ConfigMap redeploys it |
 
 ## Llama Guard instead of self-check
@@ -62,7 +62,10 @@ client --> NeMo --MaaS API key--> MaaS --> MODEL                    (answers)
 - `llama-guard-enable` then applies `yaml/config-llama-guard.yaml.tmpl` as `<name>-config` and waits for the operator to redeploy NeMo (`scripts/apply-config.sh`).
 - Llama Guard replies `safe` or `unsafe` plus a category (`S1`-`S14`). Its chat template adds the categories, so the prompts send only the conversation. A blocked chat gets the same refusal as with self-check, but the rail is now `llama guard check input` / `llama guard check output` (`/v1/guardrail/checks`, `rails_status`).
 - MaaS tokens are spent only on answers: Llama Guard is called directly, not through MaaS, so the self-check's ~1000 tokens per chat go away.
-- `make deploy` re-applies the self-check config, so run `make llama-guard-enable` again after it. `make llama-guard-disable` switches back explicitly.
+- A fresh `make deploy` uses self-check; enable Llama Guard afterwards. Re-running `make deploy` keeps Llama Guard, with the deployed `LLAMA_GUARD_URL` and `LLAMA_GUARD_MODEL`. Passing either on the command line points it elsewhere, after the same check as `llama-guard-check`. Only `make llama-guard-disable` switches back to self-check. Rails that are neither self-check nor Llama Guard (a hand-edited ConfigMap) are reset to self-check.
+- So `make deploy` is safe for regenerating NeMo's MaaS API key while Llama Guard is on:
+  - `make deploy SUBSCRIPTION=<other>`: revokes the old key, mints one for the new subscription and restarts NeMo.
+  - Same subscription: `oc delete secret <name>-maas-api-key -n <ns>` then `make deploy`. The old key's id was in that Secret, so it can't be revoked and stays valid until its `KEY_TTL` ends; `make delete deploy` revokes it first.
 - NeMo's logs label Llama Guard's prompts `self_check_input` / `self_check_output`. The action that runs (`Executing action llama_guard_check_input`) and its reply (`safe` / `unsafe S<n>`) show that it is Llama Guard.
 
 ## Calling it
