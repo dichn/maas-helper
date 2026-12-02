@@ -1,0 +1,28 @@
+# NeMo Guardrails server (TrustyAI operator creates the Deployment, Service and Route ${NEMO_NAME}).
+apiVersion: trustyai.opendatahub.io/v1alpha1
+kind: NemoGuardrails
+metadata:
+  name: ${NEMO_NAME}
+  namespace: ${NEMO_NS}
+  annotations:
+    # Clients need an OpenShift token with view access to this namespace
+    security.opendatahub.io/enable-auth: 'true'
+spec:
+  nemoConfigs:
+    - name: ${NEMO_NAME}-config
+      configMaps:
+        - ${NEMO_NAME}-config
+      default: true
+  env:
+    # MaaS API key used by config.yaml (api_key_env_var)
+    - name: MAAS_API_KEY
+      valueFrom:
+        secretKeyRef:
+          name: ${NEMO_NAME}-maas-api-key
+          key: token
+  # Trust the OpenShift ingress CA that signs the MaaS *.apps certificate
+  caBundleConfig:
+    configMapName: ${NEMO_NAME}-maas-ca
+    configMapNamespace: ${NEMO_NS}   # required: the operator doesn't default it to the CR's namespace
+    configMapKeys:
+      - ca-bundle.crt

@@ -1,0 +1,66 @@
+# NeMo Guardrails configuration with Llama Guard instead of LLM self-check ('make llama-guard-enable').
+# Main LLM: the MaaS model (MaaS API key), as in config.yaml.tmpl.  Safety checks: ${LLAMA_GUARD_MODEL},
+# an OpenAI-compatible endpoint called directly in-cluster (no MaaS, no auth) at ${LLAMA_GUARD_URL}.
+# Input:  Presidio PII detection (no LLM call), then Llama Guard.  Output: Llama Guard.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${NEMO_NAME}-config
+  namespace: ${NEMO_NS}
+data:
+  config.yaml: |
+    models:
+      - type: main
+        engine: openai
+        model: "${MODEL}"
+        api_key_env_var: MAAS_API_KEY
+        parameters:
+          base_url: "https://${MAAS_HOSTNAME}/v1"
+          # Qwen3 reasons in <think> by default; keep answers plain (remove for other models)
+          extra_body:
+            chat_template_kwargs:
+              enable_thinking: false
+      - type: llama_guard
+        engine: openai
+        model: "${LLAMA_GUARD_MODEL}"
+        parameters:
+          base_url: "${LLAMA_GUARD_URL}"
+          # The OpenAI client requires a key; vLLM without auth ignores it
+          api_key: "EMPTY"
+          temperature: 0
+          max_tokens: 20
+    rails:
+      config:
+        sensitive_data_detection:
+          input:
+            entities:
+              - EMAIL_ADDRESS
+              - PERSON
+              - PHONE_NUMBER
+      input:
+        flows:
+          - detect sensitive data on input
+          - llama guard check input
+      output:
+        flows:
+          - llama guard check output
+  # Llama Guard 4's chat template (applied by vLLM) adds the task text and S1-S14 categories,
+  # so only the conversation is sent. The model replies "safe" or "unsafe\nS<n>".
+  prompts.yml: |
+    prompts:
+      - task: llama_guard_check_input
+        output_parser: is_content_safe
+        messages:
+          - type: user
+            content: "{{ user_input }}"
+      # /v1/guardrail/checks runs output rails with an empty user_input; Llama Guard 4 then gets a lone
+      # assistant turn and vLLM rejects it ("Conversation roles must alternate"), so keep a user turn
+      - task: llama_guard_check_output
+        output_parser: is_content_safe
+        messages:
+          - type: user
+            content: "{{ user_input if user_input else '(no user message)' }}"
+          - type: assistant
+            content: "{{ bot_response }}"
+  rails.co: |
+    # Built-in rails only (see config.yaml)
