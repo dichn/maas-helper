@@ -63,9 +63,20 @@ setup-kuadrant: setup-istio
 	@echo "== Kuadrant (Authorino + Limitador) =="
 	oc apply -f $(BASE)/yaml/platform/kuadrant.yaml
 	oc wait --for=create authorino/authorino -n kuadrant-system --timeout=180s
+	@# The Authorino operator takes over the pre-created Service and can drop its annotations, so re-add the
+	@# service CA annotation and wait for the cert before pointing Authorino at it
+	oc annotate service authorino-authorino-authorization -n kuadrant-system --overwrite \
+		service.beta.openshift.io/serving-cert-secret-name=authorino-server-cert
+	oc wait --for=create secret/authorino-server-cert -n kuadrant-system --timeout=120s
 	@# MaaS talks to Authorino over TLS; trust the OpenShift service CA for outbound calls
 	oc patch authorino authorino -n kuadrant-system --type=merge \
 		-p '{"spec":{"listener":{"tls":{"enabled":true,"certSecretRef":{"name":"authorino-server-cert"}}}}}'
+	@# The Authorino operator doesn't watch Secrets: if it gave up before the cert existed, nudge it to reconcile
+	@if ! oc wait authorino/authorino -n kuadrant-system --for=condition=Ready --timeout=60s >/dev/null 2>&1; then \
+		echo "   Authorino not Ready, triggering a reconcile"; \
+		oc annotate authorino authorino -n kuadrant-system maas-helper/reconcile="$$(date +%s)" --overwrite; \
+		oc wait authorino/authorino -n kuadrant-system --for=condition=Ready --timeout=180s; \
+	fi
 	oc wait --for=create deployment/authorino -n kuadrant-system --timeout=180s
 	@# Only set env when missing, so a re-run does not restart Authorino
 	@oc set env deployment/authorino -n kuadrant-system --list | grep -q '^SSL_CERT_FILE=' || \
